@@ -1,3 +1,4 @@
+import re
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -38,6 +39,7 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_header("Content-Length", str(size))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Cross-Origin-Resource-Policy", "cross-origin")
+        self.send_header("X-Accel-Buffering", "no")
         self.end_headers()
 
     def _stream(self, parts):
@@ -49,25 +51,70 @@ class Handler(SimpleHTTPRequestHandler):
                         break
                     self.wfile.write(chunk)
 
+    def _stream_range(self, parts, start, end):
+        skip = start
+        remaining = end - start + 1
+        for part in parts:
+            size = part.stat().st_size
+            if skip >= size:
+                skip -= size
+                continue
+            with part.open("rb") as source:
+                source.seek(skip)
+                skip = 0
+                available = size - source.tell()
+                while remaining > 0 and available > 0:
+                    chunk = source.read(min(CHUNK_SIZE, remaining, available))
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                    remaining -= len(chunk)
+                    available -= len(chunk)
+            if remaining <= 0:
+                break
+
+    def _asset(self, path):
+        if path == "/index.pck":
+            return PCK_PARTS, PCK_SIZE, "application/octet-stream"
+        if path == "/index.wasm":
+            return WASM_PARTS, WASM_SIZE, "application/wasm"
+        return None
+
+    def _serve_asset(self, path, head_only=False):
+        parts, total, ctype = self._asset(path)
+        range_hdr = self.headers.get("Range")
+        if range_hdr and not head_only:
+            match = re.match(r"bytes=(\d+)-(\d*)$", range_hdr.strip())
+            if match:
+                start = int(match.group(1))
+                end = int(match.group(2)) if match.group(2) else total - 1
+                end = min(end, total - 1)
+                if start <= end < total:
+                    self.send_response(206)
+                    self.send_header("Content-Type", ctype)
+                    self.send_header("Content-Length", str(end - start + 1))
+                    self.send_header("Content-Range", f"bytes {start}-{end}/{total}")
+                    self.send_header("Cache-Control", "no-store")
+                    self.send_header("Cross-Origin-Resource-Policy", "cross-origin")
+                    self.send_header("X-Accel-Buffering", "no")
+                    self.end_headers()
+                    self._stream_range(parts, start, end)
+                    return
+        self._send_stream_headers(total, ctype)
+        if not head_only:
+            self._stream(parts)
+
     def do_GET(self):
         path = urlsplit(self.path).path
-        if path == "/index.pck":
-            self._send_stream_headers(PCK_SIZE, "application/octet-stream")
-            self._stream(PCK_PARTS)
-            return
-        if path == "/index.wasm":
-            self._send_stream_headers(WASM_SIZE, "application/wasm")
-            self._stream(WASM_PARTS)
+        if self._asset(path):
+            self._serve_asset(path)
             return
         super().do_GET()
 
     def do_HEAD(self):
         path = urlsplit(self.path).path
-        if path == "/index.pck":
-            self._send_stream_headers(PCK_SIZE, "application/octet-stream")
-            return
-        if path == "/index.wasm":
-            self._send_stream_headers(WASM_SIZE, "application/wasm")
+        if self._asset(path):
+            self._serve_asset(path, head_only=True)
             return
         super().do_HEAD()
 

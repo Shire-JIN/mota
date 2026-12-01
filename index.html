@@ -110,6 +110,52 @@ body {
 			<div id="status-notice"></div>
 		</div>
 
+		<script>
+// The studio proxy stalls on multi-GB single responses; reassemble assets from 4MiB Range requests.
+(function () {
+	const origFetch = window.fetch.bind(window);
+	const SIZES = { 'index.pck': 2055581356, 'index.wasm': 39514754 };
+	const RANGE = 4 * 1024 * 1024;
+	window.fetch = function (input, init) {
+		const url = typeof input === 'string' ? input : (input && input.url) || '';
+		const path = url.split('?')[0];
+		const name = path.substring(path.lastIndexOf('/') + 1);
+		const total = SIZES[name];
+		const method = ((init && init.method) || (typeof input !== 'string' && input && input.method) || 'GET').toUpperCase();
+		if (!total || method !== 'GET') return origFetch(input, init);
+		const stream = new ReadableStream({
+			async start(controller) {
+				try {
+					for (let off = 0; off < total; off += RANGE) {
+						const end = Math.min(off + RANGE, total) - 1;
+						const resp = await origFetch(path + '?range=' + off, {
+							credentials: 'same-origin',
+							headers: { 'Range': 'bytes=' + off + '-' + end },
+						});
+						if (resp.status !== 206 && resp.status !== 200) throw new Error('range fetch failed: ' + resp.status);
+						const reader = resp.body.getReader();
+						for (;;) {
+							const r = await reader.read();
+							if (r.done) break;
+							controller.enqueue(r.value);
+						}
+					}
+					controller.close();
+				} catch (e) {
+					controller.error(e);
+				}
+			},
+		});
+		return Promise.resolve(new Response(stream, {
+			status: 200,
+			headers: {
+				'Content-Length': String(total),
+				'Content-Type': name === 'index.wasm' ? 'application/wasm' : 'application/octet-stream',
+			},
+		}));
+	};
+})();
+		</script>
 		<script src="index.js"></script>
 		<script>
 const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":false,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":2055581356,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4,"serviceWorker":null};
