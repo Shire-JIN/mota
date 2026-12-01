@@ -116,17 +116,19 @@ body {
 	const origFetch = window.fetch.bind(window);
 	const SIZES = { 'index.pck': 2070026368, 'index.wasm': 39514754 };
 	const CHUNK = 7 * 1024 * 1024;
-	const CONC = 8;
+	const CONC = 12;
 	const HOSTS = [
-		'https://cdn.jsdelivr.net/gh/Shire-JIN/mota@web-deploy-assets/',
 		'https://fastly.jsdelivr.net/gh/Shire-JIN/mota@web-deploy-assets/',
-		'https://gcore.jsdelivr.net/gh/Shire-JIN/mota@web-deploy-assets/'
+		'https://gcore.jsdelivr.net/gh/Shire-JIN/mota@web-deploy-assets/',
+		'https://testingcf.jsdelivr.net/gh/Shire-JIN/mota@web-deploy-assets/',
+		'https://cdn.jsdelivr.net/gh/Shire-JIN/mota@web-deploy-assets/'
 	];
 	function chunkName(name, idx) {
 		return name === 'index.pck' ? 'pck.' + String(idx).padStart(3, '0') : 'wasm.' + String(idx).padStart(2, '0');
 	}
 	async function fetchChunk(name, idx, want) {
-		for (let h = 0; h < HOSTS.length; h++) {
+		for (let k = 0; k < HOSTS.length; k++) {
+			const h = (idx + k) % HOSTS.length;
 			for (let attempt = 0; attempt < 2; attempt++) {
 				const ac = new AbortController();
 				const timer = setTimeout(() => ac.abort(), 45000);
@@ -137,7 +139,7 @@ body {
 					if (buf.length !== want) throw new Error('cdn size ' + buf.length);
 					return buf;
 				} catch (e) {
-					if (h === HOSTS.length - 1 && attempt === 1) throw e;
+					if (k === HOSTS.length - 1 && attempt === 1) throw e;
 				} finally {
 					clearTimeout(timer);
 				}
