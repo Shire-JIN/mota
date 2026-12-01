@@ -111,11 +111,11 @@ body {
 		</div>
 
 				<script>
-// The studio proxy stalls on multi-GB single responses; reassemble assets from parallel 4MiB Range requests.
+// The studio proxy stalls on multi-GB single responses; reassemble assets from parallel 16MiB Range requests.
 (function () {
 	const origFetch = window.fetch.bind(window);
 	const SIZES = { 'index.pck': 2070026368, 'index.wasm': 39514754 };
-	const RANGE = 4 * 1024 * 1024;
+	const RANGE = 16 * 1024 * 1024;
 	const CONC = 6;
 	window.fetch = function (input, init) {
 		const url = typeof input === 'string' ? input : (input && input.url) || '';
