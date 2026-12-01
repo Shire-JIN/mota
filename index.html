@@ -110,12 +110,13 @@ body {
 			<div id="status-notice"></div>
 		</div>
 
-		<script>
-// The studio proxy stalls on multi-GB single responses; reassemble assets from 4MiB Range requests.
+				<script>
+// The studio proxy stalls on multi-GB single responses; reassemble assets from parallel 4MiB Range requests.
 (function () {
 	const origFetch = window.fetch.bind(window);
-	const SIZES = { 'index.pck': 2055581356, 'index.wasm': 39514754 };
+	const SIZES = { 'index.pck': 2070026368, 'index.wasm': 39514754 };
 	const RANGE = 4 * 1024 * 1024;
+	const CONC = 6;
 	window.fetch = function (input, init) {
 		const url = typeof input === 'string' ? input : (input && input.url) || '';
 		const path = url.split('?')[0];
@@ -125,21 +126,60 @@ body {
 		if (!total || method !== 'GET') return origFetch(input, init);
 		const stream = new ReadableStream({
 			async start(controller) {
-				try {
-					for (let off = 0; off < total; off += RANGE) {
-						const end = Math.min(off + RANGE, total) - 1;
-						const resp = await origFetch(path + '?range=' + off, {
-							credentials: 'same-origin',
-							headers: { 'Range': 'bytes=' + off + '-' + end },
-						});
-						if (resp.status !== 206 && resp.status !== 200) throw new Error('range fetch failed: ' + resp.status);
-						const reader = resp.body.getReader();
-						for (;;) {
-							const r = await reader.read();
-							if (r.done) break;
-							controller.enqueue(r.value);
+				const n = Math.ceil(total / RANGE);
+				const done = new Map();
+				let next = 0, head = 0;
+				async function fetchRange(idx) {
+					const off = idx * RANGE;
+					const end = Math.min(off + RANGE, total) - 1;
+					const want = end - off + 1;
+					const parts = [];
+					let got = 0;
+					for (let attempt = 0; attempt < 4 && got < want; attempt++) {
+						const ac = new AbortController();
+						const timer = setTimeout(() => ac.abort(), 60000);
+						try {
+							const r = await origFetch(path + '?range=' + (off + got) + '.' + attempt, {
+								credentials: 'same-origin',
+								headers: { 'Range': 'bytes=' + (off + got) + '-' + end },
+								signal: ac.signal,
+							});
+							if (r.status !== 206 && r.status !== 200) throw new Error('range fetch failed: ' + r.status);
+							const reader = r.body.getReader();
+							for (;;) {
+								const piece = await reader.read();
+								if (piece.done) break;
+								parts.push(piece.value);
+								got += piece.value.length;
+							}
+						} catch (e) {
+							if (attempt === 3 && got < want) throw e;
+							await new Promise((res) => setTimeout(res, 1000 * (attempt + 1)));
+						} finally {
+							clearTimeout(timer);
 						}
 					}
+					if (got < want) throw new Error('range incomplete: ' + off);
+					const buf = new Uint8Array(want);
+					let o = 0;
+					for (const p of parts) { buf.set(p, o); o += p.length; }
+					return buf;
+				}
+				async function worker() {
+					for (;;) {
+						const idx = next++;
+						if (idx >= n) return;
+						const buf = await fetchRange(idx);
+						done.set(idx, buf);
+						while (done.has(head)) {
+							controller.enqueue(done.get(head));
+							done.delete(head);
+							head++;
+						}
+					}
+				}
+				try {
+					await Promise.all(Array.from({ length: CONC }, () => worker()));
 					controller.close();
 				} catch (e) {
 					controller.error(e);
@@ -158,7 +198,7 @@ body {
 		</script>
 		<script src="index.js"></script>
 		<script>
-const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":false,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":2055581356,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4,"serviceWorker":null};
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":false,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":2070026368,"index.wasm":39514754},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4,"serviceWorker":null};
 const GODOT_THREADS_ENABLED = false;
 const engine = new Engine(GODOT_CONFIG);
 
